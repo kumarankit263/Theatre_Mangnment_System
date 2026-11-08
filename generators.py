@@ -1,66 +1,118 @@
-import csv, random, string, os
-from db import get_conn  # used to fetch actual IDs for bookings
+from datetime import datetime, timedelta
 
-def _random_name():
-    first = random.choice(["Ankit","Priya","Rohan","Neha","Amit","Sara","Vikram","Isha","Arjun","Meera"])
-    last  = random.choice(["Kumar","Sharma","Singh","Gupta","Patil","Nair","Das","Reddy","Chopra","Iyer"])
-    return f"{first} {last}"
-
-def _random_email(name):
-    handle = "".join(ch for ch in name.lower() if ch.isalnum())
-    domain = random.choice(["example.com","mail.com","inbox.io","test.org"])
-    suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=3))
-    return f"{handle}{suffix}@{domain}"
-
-def _random_phone():
-    return random.choice(["9","8","7","6"]) + "".join(random.choices("0123456789", k=9))
-
-def _random_genre():
-    return random.choice(["Action","Comedy","Drama","Sci-Fi","Thriller","Romance","Mystery","Fantasy"])
-
-def _random_title():
-    words = ["Shadow","Echo","Quantum","Dream","Velocity","Monsoon","Phoenix","Orbit","Legacy","Mirage","Aurora","Nova"]
-    return f"{random.choice(words)} {random.choice(words)}"
-
-def generate_users_csv(path="users.csv", count=10):
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["name","email","phone"])
-        w.writeheader()
-        for _ in range(count):
-            name = _random_name()
-            w.writerow({"name": name, "email": _random_email(name), "phone": _random_phone()})
-    return os.path.abspath(path)
-
-def generate_movies_csv(path="movies.csv", count=10):
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["title","genre","duration"])
-        w.writeheader()
-        for _ in range(count):
-            w.writerow({"title": _random_title(), "genre": _random_genre(), "duration": random.randint(85, 180)})
-    return os.path.abspath(path)
-
-def generate_bookings_csv_from_db(path="bookings.csv", count=10):
+# =====================================================================
+# 1. Reviews / Feedback CSV Generator
+# =====================================================================
+def generate_reviews_csv_from_db(path="reviews.csv", count=15):
     """
-    Reads actual user/movie IDs from DB to ensure valid foreign keys,
-    then writes bookings CSV.
+    Generates user reviews for movies using valid IDs from the DB.
+    Includes numerical ratings (1-5) and random sample feedback comments.
     """
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT id FROM users"); user_ids = [r[0] for r in cur.fetchall()]
-    cur.execute("SELECT id FROM movies"); movie_ids = [r[0] for r in cur.fetchall()]
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM users")
+    user_ids = [r[0] for r in cur.fetchall()]
+    cur.execute("SELECT id FROM movies")
+    movie_ids = [r[0] for r in cur.fetchall()]
     conn.close()
-    if not user_ids or not movie_ids:
-        # nothing to write
-        with open(path, "w", newline="", encoding="utf-8") as f:
-            csv.DictWriter(f, fieldnames=["user_id","movie_id","booking_date"]).writeheader()
-        return os.path.abspath(path)
+
+    sample_comments = [
+        "Masterpiece, loved the cinematography!",
+        "Pacing was slow in the second half.",
+        "Great performance by the lead cast.",
+        "Predictable plot, but decent background score.",
+        "Must watch in theatres!",
+        "Average storyline, expected much better.",
+        "Incredible direction and sound design."
+    ]
 
     with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["user_id","movie_id","booking_date"])
+        w = csv.DictWriter(f, fieldnames=["user_id", "movie_id", "rating", "review_text", "created_at"])
         w.writeheader()
+        
+        if not user_ids or not movie_ids:
+            return os.path.abspath(path)
+
         for _ in range(count):
             w.writerow({
                 "user_id": random.choice(user_ids),
                 "movie_id": random.choice(movie_ids),
-                "booking_date": f"2025-08-{random.randint(10,28):02d} {random.randint(10,22):02d}:{random.randint(0,59):02d}:00"
+                "rating": random.randint(1, 5),
+                "review_text": random.choice(sample_comments),
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             })
     return os.path.abspath(path)
+
+
+# =====================================================================
+# 2. Database Importer / Ingestion Utility
+# =====================================================================
+def load_csv_to_db(csv_path, table_name):
+    """
+    Reads rows from a generated CSV file and inserts them into the
+    specified database table using parameterized SQL queries.
+    """
+    if not os.path.exists(csv_path):
+        print(f"File not found: {csv_path}")
+        return 0
+
+    with open(csv_path, "r", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+
+    if not rows:
+        print(f"No data in {csv_path} to insert.")
+        return 0
+
+    columns = list(rows[0].keys())
+    placeholders = ", ".join(["%s"] * len(columns))  # Use '?' if using sqlite3
+    col_names = ", ".join(columns)
+    sql = f"INSERT INTO {table_name} ({col_names}) VALUES ({placeholders})"
+
+    conn = get_conn()
+    cur = conn.cursor()
+    inserted_count = 0
+
+    for row in rows:
+        values = [row[col] for col in columns]
+        cur.execute(sql, values)
+        inserted_count += 1
+
+    conn.commit()
+    conn.close()
+    print(f"Successfully inserted {inserted_count} rows into '{table_name}'.")
+    return inserted_count
+
+
+# =====================================================================
+# 3. Pipeline Orchestrator (Run all steps sequentially)
+# =====================================================================
+def run_seed_pipeline(user_count=20, movie_count=10, booking_count=30):
+    """
+    Runs the entire ingestion lifecycle:
+    1. Generates and imports base entities (Users & Movies).
+    2. Generates relational entities (Bookings & Reviews) referencing real IDs.
+    3. Imports relational data into the DB.
+    """
+    print("--- Step 1: Generating Base CSVs ---")
+    users_csv = generate_users_csv("users.csv", count=user_count)
+    movies_csv = generate_movies_csv("movies.csv", count=movie_count)
+
+    print("--- Step 2: Ingesting Users & Movies into DB ---")
+    load_csv_to_db(users_csv, "users")
+    load_csv_to_db(movies_csv, "movies")
+
+    print("--- Step 3: Generating Relational CSVs from DB IDs ---")
+    bookings_csv = generate_bookings_csv_from_db("bookings.csv", count=booking_count)
+    reviews_csv = generate_reviews_csv_from_db("reviews.csv", count=15)
+
+    print("--- Step 4: Ingesting Bookings & Reviews ---")
+    load_csv_to_db(bookings_csv, "bookings")
+    load_csv_to_db(reviews_csv, "reviews")
+
+    print("Pipeline completed successfully.")
+
+
+if __name__ == "__main__":
+    # Execute full pipeline
+    run_seed_pipeline(user_count=15, movie_count=8, booking_count=25)
