@@ -1,10 +1,19 @@
-import csv, json
+import csv
+import json
 from typing import Iterable, Sequence
 from db import get_conn
 from validators import is_valid_email, is_valid_phone
 
-# -------- IMPORTS --------
+# ==========================================
+# IMPORTS FROM CSV
+# ==========================================
+
 def import_users_from_csv(csv_path, delimiter=',', encoding='utf-8'):
+    """
+    Imports users from a CSV file into the database.
+    Validates name, email, and phone before insertion.
+    Returns a tuple of (imported_count, list_of_errors).
+    """
     conn = get_conn(); cur = conn.cursor()
     imported, errors = 0, []
     with open(csv_path, encoding=encoding, newline='') as f:
@@ -24,6 +33,10 @@ def import_users_from_csv(csv_path, delimiter=',', encoding='utf-8'):
     return imported, errors
 
 def import_movies_from_csv(csv_path, delimiter=',', encoding='utf-8'):
+    """
+    Imports movies from a CSV file.
+    Validates title, genre, and duration (> 0).
+    """
     conn = get_conn(); cur = conn.cursor()
     imported, errors = 0, []
     with open(csv_path, encoding=encoding, newline='') as f:
@@ -43,6 +56,10 @@ def import_movies_from_csv(csv_path, delimiter=',', encoding='utf-8'):
     return imported, errors
 
 def import_bookings_from_csv(csv_path, delimiter=',', encoding='utf-8'):
+    """
+    Imports user movie bookings from a CSV file.
+    Validates user_id, movie_id, and booking_date presence.
+    """
     conn = get_conn(); cur = conn.cursor()
     imported, errors = 0, []
     with open(csv_path, encoding=encoding, newline='') as f:
@@ -63,19 +80,53 @@ def import_bookings_from_csv(csv_path, delimiter=',', encoding='utf-8'):
     conn.commit(); conn.close()
     return imported, errors
 
-# -------- EXPORTS (user-selectable) --------
+
+# ==========================================
+# IMPORTS FROM JSON (NEW)
+# ==========================================
+
+def import_users_from_json(json_path, encoding='utf-8'):
+    """
+    Imports users from a JSON list of dictionaries.
+    Performs validation identical to the CSV importer.
+    """
+    conn = get_conn(); cur = conn.cursor()
+    imported, errors = 0, []
+    
+    with open(json_path, encoding=encoding) as f:
+        try:
+            records = json.load(f)
+        except json.JSONDecodeError as e:
+            return 0, [f"Invalid JSON format: {e}"]
+
+    for i, row in enumerate(records, start=1):
+        name = str(row.get("name", "")).strip()
+        email = str(row.get("email", "")).strip()
+        phone = str(row.get("phone", "")).strip()
+
+        if not name or not is_valid_email(email) or not is_valid_phone(phone):
+            errors.append(f"Record {i}: invalid data {row}")
+            continue
+        try:
+            cur.execute("INSERT INTO users(name, email, phone) VALUES (?, ?, ?)", (name, email, phone))
+            imported += 1
+        except Exception as e:
+            errors.append(f"Record {i}: {e}")
+
+    conn.commit()
+    conn.close()
+    return imported, errors
+
+
+# ==========================================
+# EXPORTS (User-Selectable & Database Table Helpers)
+# ==========================================
+
 def _filter_fields(records: Iterable[dict], fieldnames: Sequence[str]):
+    """Generator to yield only the requested subset of fields from records."""
     for r in records:
         yield {k: r.get(k) for k in fieldnames}
 
 def export_to_csv(records: Iterable[dict], path: str, fieldnames: Sequence[str], encoding="utf-8"):
-    with open(path, "w", newline="", encoding=encoding) as f:
-        w = csv.DictWriter(f, fieldnames=fieldnames)
-        w.writeheader()
-        for r in _filter_fields(records, fieldnames):
-            w.writerow(r)
-
-def export_to_json(records: Iterable[dict], path: str, fieldnames: Sequence[str] = None, encoding="utf-8"):
-    data = list(records if fieldnames is None else _filter_fields(records, fieldnames))
-    with open(path, "w", encoding=encoding) as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    """Exports an iterable of dictionary records to a CSV file."""
+    with open
